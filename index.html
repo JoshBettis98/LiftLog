@@ -268,13 +268,32 @@ a.btn{text-decoration:none;color:var(--ink)}
 select.field{appearance:none;-webkit-appearance:none}
 
 @media (prefers-reduced-motion: reduce){*{transition:none!important;animation:none!important}}
+
+/* Mode switch (Strength / Mobility / Cardio) pinned above the scrolling area; it carries the top safe-area inset. */
+.modes{flex:none;background:var(--bg);padding:calc(8px + env(safe-area-inset-top,0px)) max(16px,env(safe-area-inset-right,0px)) 0 max(16px,env(safe-area-inset-left,0px))}
+.modes .seg{max-width:560px;margin:0 auto}
+#app .top{padding-top:12px}
+.mstat{font:800 22px/1.1 var(--font-num)}
+.mcard{text-align:center;margin-top:14px}
+.mname{font:800 26px/1.15 var(--font-num);margin-top:6px;text-wrap:balance}
+.mbig{font:800 64px/1 var(--font-num);margin:18px 0 6px}
+.msteps{text-align:left;margin:16px 0 0;padding-left:22px}
+.msteps li+li{margin-top:6px}
+.mctl{display:grid !important;grid-template-columns:1fr 1.6fr 1fr}
+.mctl2{display:grid !important;grid-template-columns:1fr 1.4fr}
+.cclock{font:800 80px/1 var(--font-num);text-align:center;margin:56px 0 10px;font-variant-numeric:tabular-nums}
+.wkbars{display:grid;grid-template-columns:repeat(8,1fr);gap:6px;height:130px}
+.wkbars div{white-space:nowrap;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:4px;font-size:11px;color:var(--muted);min-width:0}
+.wkbars i{display:block;width:100%;background:var(--accent);border-radius:4px 4px 0 0;min-height:2px}
 </style>
 
 </head>
 <body>
+<div class="modes" id="modes"></div>
 <main id="scroll"><div id="app"></div></main>
 <nav class="tabs" id="tabs" aria-label="Sections"></nav>
 <div class="wo" id="wo" hidden></div>
+<div class="wo" id="mo" hidden></div>
 <div class="wo" id="sum" hidden></div>
 <div id="sheet" hidden></div>
 <div class="toast" id="toast" role="status" hidden></div>
@@ -294,7 +313,7 @@ const FOCUS={"Recommended":[],"Choose muscles":[],"Full Body":["quads","chest","
 const GOALS={"Strength":{c:[5,5],i:[3,8],rest:120},"Muscle":{c:[4,8],i:[3,12],rest:90},"Endurance":{c:[3,15],i:[3,15],rest:60}};
 const PRIORITY=["quads","back","chest","hamstrings","shoulders","glutes","biceps","triceps","core","calves","forearms"];
 const SHORTCUT_NAME="LiftLog Rest";
-const APP_VERSION=21;
+const APP_VERSION=22;
 const byName=Object.fromEntries(LIB.map(e=>[e.name,e]));
 // What a logged weight means for an exercise ("40 lb per arm", "90 lb added").
 const LOAD_TXT={arm:"per arm",leg:"per leg",side:"per side",added:"added",assist:"assistance",bar:"total"};
@@ -358,8 +377,8 @@ function swipeWrap(ctx,id,inner,cls="row"){
 // ---------- State & storage ----------
 function fresh(){return{v:1,sessions:[],routines:[],
   settings:{equipment:EQUIP.map(e=>e[0]),excluded:[],rest:90,shortcut:false,wake:false,dynRest:true,ratings:{},warmups:true},
-  active:null,
-  ui:{tab:"today",focus:"Recommended",goal:"Muscle",minutes:60,plan:[],custom:[],noSetup:false,pEx:null,metric:"e1rm",routineId:null,sessionId:null}}}
+  active:null,mobility:[],cardio:[],mob:null,crun:null,
+  ui:{tab:"today",focus:"Recommended",goal:"Muscle",minutes:60,plan:[],custom:[],noSetup:false,pEx:null,metric:"e1rm",routineId:null,sessionId:null,mode:"strength",mtab:"start",ctab:"start",mAreas:["full"],mMin:10,mPlan:null,cType:"Treadmill Walk"}}}
 let S=fresh();
 let dbp=null, storageOK=true;
 function openDB(){return new Promise((res,rej)=>{const r=indexedDB.open("liftlog",1);r.onupgradeneeded=()=>r.result.createObjectStore("kv");r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
@@ -887,10 +906,13 @@ function vWorkout(){
 
 function render(){
   swOpen=null;sw=null;
-  const views={today:vToday,routines:vRoutines,history:vHistory,progress:vProgress,gym:vGym};
-  $("#app").innerHTML=(views[S.ui.tab]||vToday)();$("#tabs").innerHTML=tabsHTML();
-  if(S.ui.tab==="progress")drawChart();
-  renderWorkout();
+  const views={today:vToday,routines:vRoutines,history:vHistory,progress:vProgress,gym:vGym},md=mode();
+  $("#modes").innerHTML=modesHTML();
+  if(md==="strength"){$("#app").innerHTML=(views[S.ui.tab]||vToday)();$("#tabs").innerHTML=tabsHTML();$("#tabs").style.gridTemplateColumns=""}
+  else{$("#app").innerHTML=md==="mobility"?(S.ui.mtab==="history"?vMobHistory():vMobStart()):(S.ui.ctab==="history"?vCardioHistory():vCardioStart());
+    $("#tabs").innerHTML=moveTabsHTML();$("#tabs").style.gridTemplateColumns="repeat(2,1fr)"}
+  if(md==="strength"&&S.ui.tab==="progress")drawChart();
+  renderWorkout();renderMove();
 }
 function renderWorkout(){
   const wo=$("#wo");
@@ -1246,6 +1268,228 @@ document.addEventListener("focusout",()=>setTimeout(()=>{if(!typing()&&(scrollY|
 fitHeight();addEventListener("resize",fitHeight);addEventListener("orientationchange",()=>setTimeout(fitHeight,200));
 
 // ---------- Boot ----------
+// ---------- Mobility & Cardio ----------
+// Kept completely separate from strength: their sessions live in S.mobility and S.cardio, so they never
+// touch strength history, muscle recovery, weight suggestions, Progress charts, CSV export or generated workouts.
+const MODES=[["strength","Strength"],["mobility","Mobility"],["cardio","Cardio"]];
+const mode=()=>S.ui.mode||"strength";
+const MAREAS=[["shoulders","Shoulders"],["hips","Hips"],["legs","Legs"],["back","Back"]];
+const AREA_L=Object.fromEntries(MAREAS);
+// kind: hold = timed stretch (seconds), reps = controlled reps. side: done on each side.
+const MOB=[
+ {name:"Band Pull-Apart",area:"shoulders",kind:"reps",amt:15,steps:["Hold a light band at shoulder height with straight arms.","Pull it apart until it touches your chest, squeezing your shoulder blades together.","Return slowly."]},
+ {name:"Wall Slide",area:"shoulders",kind:"reps",amt:10,steps:["Stand with your back, head and arms against a wall, elbows bent in a W.","Slide your arms up into a Y while keeping them touching the wall.","Slide back down to the W."]},
+ {name:"Arm Circles",area:"shoulders",kind:"reps",amt:15,steps:["Hold your arms straight out to the sides.","Make small circles, gradually getting bigger.","Do half the reps forward and half backward."]},
+ {name:"Thread the Needle",area:"shoulders",kind:"reps",amt:8,side:true,steps:["Start on all fours.","Reach one arm under your body along the floor, rotating your upper back.","Open back up and reach that arm toward the ceiling."]},
+ {name:"Doorway Pec Stretch",area:"shoulders",kind:"hold",amt:30,side:true,steps:["Place your forearm on a door frame with your elbow at shoulder height.","Step through gently until you feel a stretch across your chest.","Keep your shoulder down, away from your ear."]},
+ {name:"Sleeper Stretch",area:"shoulders",kind:"hold",amt:30,side:true,steps:["Lie on your side with your bottom arm out in front, elbow bent 90°.","Use your top hand to gently press your bottom forearm toward the floor.","Stop at a mild stretch in the back of the shoulder."]},
+ {name:"Band Dislocates",area:"shoulders",kind:"reps",amt:10,steps:["Hold a band or broomstick with a wide grip in front of your hips.","Keeping your arms straight, raise it over your head and behind you.","Bring it back. Widen your grip if it's hard."]},
+ {name:"Lat Stretch",area:"shoulders",kind:"hold",amt:30,side:true,steps:["Hold a rack or post at about hip height with one hand.","Sit your hips back and away so your arm and side stretch.","Breathe into the stretch along your side."]},
+ {name:"90/90 Hip Switch",area:"hips",kind:"reps",amt:8,side:true,steps:["Sit with both knees bent 90°, one leg in front and one to the side.","Keeping your feet planted, rotate both knees to the other side.","Sit tall and move slowly."]},
+ {name:"Half-Kneeling Hip Flexor Stretch",area:"hips",kind:"hold",amt:40,side:true,steps:["Kneel on one knee with the other foot in front.","Squeeze the glute of the down leg and shift your hips slightly forward.","Keep your ribs down. Don't arch your lower back."]},
+ {name:"Goblet Squat Hold",area:"hips",kind:"hold",amt:45,steps:["Hold a light weight at your chest and sit into a deep squat.","Use your elbows to gently push your knees out.","Keep your chest up and heels down."]},
+ {name:"Pigeon Stretch",area:"hips",kind:"hold",amt:45,side:true,steps:["From all fours, bring one knee forward behind your wrist, shin angled across.","Extend the other leg straight back.","Sit your hips down and lean forward only as far as is comfortable."]},
+ {name:"Frog Stretch",area:"hips",kind:"hold",amt:45,steps:["Get on all fours and slide your knees wide, feet in line with your knees.","Slowly rock your hips back.","Stop at a stretch in your inner thighs."]},
+ {name:"World's Greatest Stretch",area:"hips",kind:"reps",amt:5,side:true,steps:["Step into a deep lunge and put both hands inside your front foot.","Rotate and reach the inside arm toward the ceiling.","Bring it back down and repeat."]},
+ {name:"Hip Circles",area:"hips",kind:"reps",amt:5,side:true,steps:["Stand tall holding something for balance.","Lift one knee and draw the biggest slow circle you can with it.","Keep your upper body still."]},
+ {name:"Knee-to-Wall Ankle Mobilization",area:"legs",kind:"reps",amt:10,side:true,steps:["Face a wall with your foot a few inches away.","Drive your knee forward to touch the wall without lifting your heel.","Move your foot back as it gets easier."]},
+ {name:"Hamstring Floss",area:"legs",kind:"reps",amt:10,side:true,steps:["Lie on your back holding behind one thigh, knee bent.","Slowly straighten the knee until you feel a stretch, then bend it again.","Keep your lower back flat on the floor."]},
+ {name:"Couch Stretch",area:"legs",kind:"hold",amt:40,side:true,steps:["Kneel with one knee against a wall or couch, shin up the wall.","Step the other foot forward into a lunge.","Squeeze your glute and stay upright to stretch the quad and hip flexor."]},
+ {name:"Standing Calf Stretch",area:"legs",kind:"hold",amt:30,side:true,steps:["Put your hands on a wall and step one foot back.","Keep the back heel down and leg straight.","Lean forward until you feel a stretch in your calf."]},
+ {name:"Leg Swings",area:"legs",kind:"reps",amt:12,side:true,steps:["Hold something for balance and stand on one leg.","Swing the other leg forward and back in a relaxed arc.","Let the range get bigger as you loosen up."]},
+ {name:"Lying Hamstring Stretch",area:"legs",kind:"hold",amt:30,side:true,steps:["Lie on your back and loop a band or towel around one foot.","Raise the straight leg until you feel a stretch.","Keep the other leg flat and your back on the floor."]},
+ {name:"Cat-Cow",area:"back",kind:"reps",amt:10,steps:["Start on all fours.","Slowly arch your back and look up, then round it and tuck your chin.","Move gently through a comfortable range."]},
+ {name:"Bird Dog",area:"back",kind:"reps",amt:8,side:true,steps:["Start on all fours with your back flat.","Reach one arm forward and the opposite leg back. Pause 2 seconds.","Return without letting your hips rotate."]},
+ {name:"Dead Bug",area:"back",kind:"reps",amt:8,side:true,steps:["Lie on your back with arms up and knees bent 90° over your hips.","Lower one arm and the opposite leg toward the floor.","Keep your lower back pressed down the whole time."]},
+ {name:"Open Book",area:"back",kind:"reps",amt:8,side:true,steps:["Lie on your side with knees bent and arms out in front.","Open your top arm across your body toward the floor behind you.","Follow your hand with your eyes, then return."]},
+ {name:"Child's Pose",area:"back",kind:"hold",amt:45,steps:["Kneel and sit your hips back toward your heels.","Reach your arms forward on the floor.","Breathe slowly and relax into it."]},
+ {name:"Prone Press-Up",area:"back",kind:"reps",amt:10,steps:["Lie face down with your hands under your shoulders.","Press your upper body up while letting your hips stay on the floor.","Go only as high as is comfortable, then lower."]},
+ {name:"Upper Back Foam Roll",area:"back",kind:"hold",amt:60,steps:["Lie with a foam roller across your upper back, hands behind your head.","Lift your hips slightly and roll slowly between your shoulder blades.","Stay off your lower back."]},
+];
+const mobBy=Object.fromEntries(MOB.map(d=>[d.name,d]));
+const mobAmt=d=>`${d.amt} ${d.kind==="hold"?"sec":"reps"}${d.side?" each side":""}`;
+const mobSecs=d=>((d.kind==="hold"?d.amt+5:d.amt*3)+8)*(d.side?2:1);
+function mobPlan(shuffle){
+  const sel=S.ui.mAreas.includes("full")?MAREAS.map(a=>a[0]):S.ui.mAreas;
+  const pools=sel.map(a=>{const p=MOB.filter(d=>d.area===a);if(shuffle)p.sort(()=>Math.random()-.5);return p});
+  const out=[];let t=0,k=0;const target=S.ui.mMin*60;
+  while(t<target-20&&pools.some(p=>p.length)){const p=pools[k++%pools.length];if(!p.length)continue;const d=p.shift();out.push(d);t+=mobSecs(d)}
+  out.sort((a,b)=>sel.indexOf(a.area)-sel.indexOf(b.area));
+  S.ui.mPlan=out.map(d=>d.name);
+}
+const CTYPES=[["Treadmill Walk",3.5],["Incline Walk",6],["Walking Pad",3],["Treadmill Run",9],["Outdoor Walk",3.5],["Outdoor Run",9],["Stationary Bike",6.8],["Elliptical",5],["Rowing Machine",7],["Stair Climber",9],["Hiking",6],["Other",5]];
+const CEFF={easy:{x:.8,label:"Easy"},moderate:{x:1,label:"Moderate"},hard:{x:1.25,label:"Hard"}};
+// Calories: MET for the activity x effort x bodyweight in kg x hours. Needs bodyweight from Strength > Gym.
+function cKcal(type,eff,ms){const bw=(S.settings.profile||{}).bw;if(!bw)return null;const met=(CTYPES.find(c=>c[0]===type)||[0,5])[1];
+  return Math.round(met*(CEFF[eff]||CEFF.moderate).x*bw*.4536*ms/3600000)}
+const fmtHMS=ms=>{const s=Math.max(0,Math.floor(ms/1000)),h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return h?`${h}:${String(m).padStart(2,"0")}:${String(x).padStart(2,"0")}`:`${m}:${String(x).padStart(2,"0")}`};
+const minsOf=ms=>Math.max(1,Math.round(ms/60000));
+function weekStart(t=Date.now()){const d=new Date(t);d.setHours(0,0,0,0);d.setDate(d.getDate()-((d.getDay()+6)%7));return d.getTime()}
+const thisWeek=list=>list.filter(x=>x.start>=weekStart());
+function streak(list){const days=new Set(list.map(x=>{const d=new Date(x.start);d.setHours(0,0,0,0);return d.getTime()}));
+  const d=new Date();d.setHours(0,0,0,0);if(!days.has(d.getTime()))d.setDate(d.getDate()-1);let n=0;while(days.has(d.getTime())){n++;d.setDate(d.getDate()-1)}return n}
+const statCell=(l,v)=>`<div><div class="meta">${l}</div><div class="big num mstat">${v}</div></div>`;
+
+function modesHTML(){return`<div class="seg" role="group" aria-label="Mode">${MODES.map(([k,l])=>`<button data-a="mode" data-v="${k}" aria-pressed="${mode()===k}">${l}</button>`).join("")}</div>`}
+function moveTabsHTML(){const cur=mode()==="mobility"?S.ui.mtab:S.ui.ctab;
+  return[["start",mode()==="mobility"?"Stretch":"Start",ICON.play],["history","History",ICON.history]]
+  .map(([k,l,ic])=>`<button data-a="mtab" data-v="${k}" ${cur===k?'aria-current="page"':""}>${ic}<span>${l}</span></button>`).join("")}
+
+// ----- Mobility views -----
+function vMobStart(){
+  if(!S.ui.mPlan)mobPlan(false);
+  const plan=S.ui.mPlan.map(n=>mobBy[n]).filter(Boolean),secs=plan.reduce((t,d)=>t+mobSecs(d),0),wk=thisWeek(S.mobility).length;
+  return header("Mobility",`${wk} session${wk===1?"":"s"} this week`)+
+  `<section><h2>Focus</h2><div class="chips">${[["full","Full body"],...MAREAS].map(([k,l])=>`<button class="chip" data-a="mArea" data-v="${k}" aria-pressed="${S.ui.mAreas.includes(k)}">${l}</button>`).join("")}</div></section>
+  <section><h2>Length</h2><div class="seg" role="group" aria-label="Length">${[5,10,15,20].map(m=>`<button data-a="mMin" data-v="${m}" aria-pressed="${S.ui.mMin===m}">${m} min</button>`).join("")}</div></section>
+  <section><h2><span>${plan.length} move${plan.length===1?"":"s"}, about ${minsOf(secs*1000)} min</span><button class="link" data-a="mShuffle">Shuffle</button></h2>
+  <div class="rows">${plan.map((d,i)=>`<div class="row"><button class="grow" style="text-align:left;min-height:44px" data-a="mHow" data-v="${esc(d.name)}"><span class="name">${esc(d.name)}</span><br><span class="meta">${AREA_L[d.area]} · ${mobAmt(d)}</span></button><button class="ibtn" data-a="mDel" data-i="${i}" aria-label="Remove ${esc(d.name)}">${ICON.x}</button></div>`).join("")}
+  <button class="row add" data-a="mAdd">${ICON.plus}Add a move</button></div></section>
+  <div class="actions"><button class="btn primary" data-a="mStart" ${plan.length?"":"disabled"}>Start mobility</button></div>
+  <p class="meta" style="margin-top:12px">Move slowly and stop at a strong stretch, not pain. Tap a move to see how to do it.</p>`;
+}
+function vMobHistory(){
+  const list=[...S.mobility].sort((a,b)=>b.start-a.start),wk=thisWeek(S.mobility);
+  return header("Mobility history",list.length?`${list.length} session${list.length===1?"":"s"}`:"")+
+  `<div class="stats">${statCell("This week",`${wk.length} session${wk.length===1?"":"s"}`)}${statCell("Minutes this week",wk.reduce((n,x)=>n+minsOf(x.dur),0))}${statCell("Day streak",streak(S.mobility))}${statCell("All time",list.length)}</div>
+  <section>${list.length?`<div class="rows">${list.map(x=>`<button class="row" data-a="mOpen" data-id="${x.id}"><span class="grow"><span class="name">${esc(x.areas.map(a=>AREA_L[a]||a).join(", "))}</span><br><span class="meta">${dateLong(x.start)}, ${timeShort(x.start)}<br>${minsOf(x.dur)} min · ${x.moves.length} move${x.moves.length===1?"":"s"}</span></span><span class="chev">${ICON.chev}</span></button>`).join("")}</div>`
+   :`<div class="panel"><p class="meta">No mobility sessions yet. Finished sessions show up here.</p></div>`}</section>`;
+}
+function vMobPlayer(){
+  const m=S.mob,st=m.steps[m.i],d=mobBy[st.n],nx=m.steps[m.i+1];
+  const main=d.kind==="reps"?`<button class="btn primary" data-a="mDone">Done</button>`:`<button class="btn primary" data-a="mPause">${m.paused?ICON.play+"Resume":ICON.pause+"Pause"}</button>`;
+  return`<div class="wo-scroll" id="mos"><div class="wo-inner">
+   <div class="wo-top"><div class="grow"><div class="wo-title">Mobility</div><div class="meta"><span class="num" id="mel">0:00</span> · Move ${m.i+1} of ${m.steps.length}</div></div><button class="btn small" data-a="mEndAsk">End</button></div>
+   <div class="bar"><i style="width:${Math.round(m.i/m.steps.length*100)}%;background:var(--accent)"></i></div>
+   <section class="panel mcard"><div class="meta">${AREA_L[d.area]}${st.s?` · <b>${st.s==="L"?"Left side":"Right side"}</b>`:""}</div>
+    <div class="mname">${esc(d.name)}</div>
+    <div class="mbig num" id="mclock">${d.kind==="reps"?`${d.amt} reps`:mmss(d.amt)}</div><div class="meta" id="mphase">${d.kind==="reps"?"Tap Done when finished":""}</div>
+    <ol class="msteps">${d.steps.map(x=>`<li>${esc(x)}</li>`).join("")}</ol></section>
+   ${nx?`<p class="meta" style="margin-top:12px">Next: ${esc(nx.n)}${nx.s?` (${nx.s==="L"?"left":"right"})`:""}</p>`:`<p class="meta" style="margin-top:12px">Last move</p>`}
+  </div></div>
+  <div class="restbar"><div class="in mctl"><button class="btn" data-a="mPrev" ${m.i?"":"disabled"} aria-label="Previous move">${ICON.back}</button>${main}<button class="btn" data-a="mNext" aria-label="Skip move">Skip</button></div></div>`;
+}
+function mobGo(i){const m=S.mob,d=mobBy[m.steps[i].n];m.i=i;m.paused=false;m.left=null;
+  if(d.kind==="hold"){m.phase="ready";m.endAt=Date.now()+5000}else{m.phase="reps";m.endAt=null}
+  save();renderMove();$("#mos")&&($("#mos").scrollTop=0)}
+function mobElapsed(m,now=Date.now()){return now-m.start-m.pms-(m.pausedAt?now-m.pausedAt:0)}
+function mobAdvance(){const m=S.mob;if(m.i<m.steps.length-1)mobGo(m.i+1);else mobFinish(true)}
+function mobFinish(keep){
+  const m=S.mob;if(!m)return;S.mob=null;mwake(false);
+  const doneNames=[...new Set(m.steps.filter((x,i)=>m.done[i]).map(x=>x.n))];let saved=null;
+  if(keep&&doneNames.length){saved={id:uid(),start:m.start,end:Date.now(),dur:mobElapsed(m),areas:[...new Set(doneNames.map(n=>mobBy[n].area))],moves:doneNames,planned:new Set(m.steps.map(x=>x.n)).size};S.mobility.push(saved)}
+  persistNow();closeSheet();render();
+  if(saved)openSheet(`<h3>Mobility done</h3><div class="stats" style="margin-top:0">${statCell("Time",`${minsOf(saved.dur)} min`)}${statCell("Moves",`${saved.moves.length} of ${saved.planned}`)}</div><div class="actions"><button class="btn primary" data-a="closeSheet">Done</button></div>`);
+  else if(keep)toast("No moves finished, so nothing was saved");
+}
+function mobSessionSheet(x){openSheet(`<h3>Mobility</h3><p class="meta">${dateLong(x.start)}, ${timeShort(x.start)} · ${minsOf(x.dur)} min</p>
+  <section><div class="rows">${x.moves.map(n=>`<div class="row"><span class="grow"><span class="name">${esc(n)}</span><br><span class="meta">${AREA_L[(mobBy[n]||{}).area]||""}</span></span></div>`).join("")}</div></section>
+  <div class="actions"><button class="btn danger" data-a="mvDelAsk" data-k="mobility" data-id="${x.id}">Delete session</button><button class="btn" data-a="closeSheet">Close</button></div>`)}
+
+// ----- Cardio views -----
+function vCardioStart(){
+  const wk=thisWeek(S.cardio),last=S.cardio.reduce((a,x)=>!a||x.start>a.start?x:a,null);
+  return header("Cardio",`${wk.reduce((n,x)=>n+minsOf(x.dur),0)} min this week`)+
+  `<div class="actions"><button class="btn primary" data-a="cStart">${ICON.play}Start ${esc(S.ui.cType)}</button></div>
+  ${last?`<p class="meta" style="margin-top:10px">Last time: ${esc(last.type)}, ${minsOf(last.dur)} min, ${ago(last.start)}</p>`:""}
+  <section><h2>Activity</h2><div class="rows">${CTYPES.map(([t])=>`<button class="row" data-a="cType" data-v="${esc(t)}" aria-pressed="${S.ui.cType===t}"><span class="grow name">${esc(t)}</span>${S.ui.cType===t?`<span class="chev" style="color:var(--accent);width:22px;height:22px">${ICON.check}</span>`:""}</button>`).join("")}</div></section>
+  <p class="meta" style="margin-top:12px">The timer keeps counting if you lock your phone or switch apps.</p>`;
+}
+function vCardioHistory(){
+  const list=[...S.cardio].sort((a,b)=>b.start-a.start),wk=thisWeek(S.cardio);
+  const kc=wk.reduce((n,x)=>n+(x.kcal||0),0),dist=wk.reduce((n,x)=>n+(x.dist||0),0);
+  const ws=weekStart(),weeks=[...Array(8)].map((_,i)=>{const a=ws-(7-i)*7*DAY,b=a+7*DAY;return{a,min:S.cardio.filter(x=>x.start>=a&&x.start<b).reduce((n,x)=>n+minsOf(x.dur),0)}});
+  const mx=Math.max(1,...weeks.map(w=>w.min));
+  return header("Cardio history",list.length?`${list.length} session${list.length===1?"":"s"}`:"")+
+  `<div class="stats">${statCell("Minutes this week",wk.reduce((n,x)=>n+minsOf(x.dur),0))}${statCell("Sessions this week",wk.length)}${statCell("Calories this week",kc?fmtNum(kc):"–")}${statCell("Distance this week",dist?`${Math.round(dist*10)/10} mi`:"–")}</div>
+  <section><h2>Minutes per week</h2><div class="panel"><div class="wkbars">${weeks.map(w=>`<div><span class="num">${w.min||""}</span><i style="height:${Math.round(w.min/mx*80)}%;${w.min?"":"min-height:0"}"></i><span>${new Date(w.a).getMonth()+1}/${new Date(w.a).getDate()}</span></div>`).join("")}</div></div></section>
+  <section>${list.length?`<div class="rows">${list.map(x=>`<button class="row" data-a="cOpen" data-id="${x.id}"><span class="grow"><span class="name">${esc(x.type)}</span><br><span class="meta">${dateLong(x.start)}, ${timeShort(x.start)}<br>${minsOf(x.dur)} min${x.dist?` · ${x.dist} mi`:""}${x.kcal?` · ${fmtNum(x.kcal)} cal`:""}</span></span><span class="chev">${ICON.chev}</span></button>`).join("")}</div>`
+   :`<div class="panel"><p class="meta">No cardio yet. Finished sessions show up here.</p></div>`}</section>`;
+}
+function cElapsed(c,now=Date.now()){return(c.stopAt||now)-c.start-c.pms-(c.pausedAt?(c.stopAt||now)-c.pausedAt:0)}
+function vCardioRun(){
+  const c=S.crun;const k=cKcal(c.type,"moderate",cElapsed(c));
+  return`<div class="wo-scroll"><div class="wo-inner">
+   <div class="wo-top"><div class="grow"><div class="wo-title">${esc(c.type)}</div><div class="meta">Started ${timeShort(c.start)}</div></div></div>
+   <div class="cclock num" id="cclock">${fmtHMS(cElapsed(c))}</div>
+   <p class="meta" style="text-align:center" id="cstat">${c.pausedAt?"Paused":k!=null?`About ${k} cal so far`:"Timer running"}</p>
+  </div></div>
+  <div class="restbar"><div class="in mctl2"><button class="btn" data-a="cPause">${c.pausedAt?ICON.play+"Resume":ICON.pause+"Pause"}</button><button class="btn primary" data-a="cFinishAsk">Finish</button></div></div>`;
+}
+function cFinishSheet(){const c=S.crun,ms=cElapsed(c),eff=c.eff||"moderate",k=cKcal(c.type,eff,ms);
+  openSheet(`<h3>Finish ${esc(c.type)}</h3>
+  <div class="stats" style="margin-top:0">${statCell("Time",fmtHMS(ms))}${statCell("Calories",k!=null?`about ${k}`:"–")}</div>
+  ${k==null?`<p class="meta">Add your bodyweight in Strength › Gym to estimate calories.</p>`:""}
+  <section><h2>How hard was it?</h2><div class="seg" role="group" aria-label="Effort">${Object.entries(CEFF).map(([key,v])=>`<button data-a="cEff" data-v="${key}" aria-pressed="${eff===key}">${v.label}</button>`).join("")}</div></section>
+  <section><h2>Distance (optional)</h2><label class="row panel" style="padding:0 14px"><input id="c-dist" type="number" inputmode="decimal" min="0" step="0.01" placeholder="0.0" value="${c.dist??""}" style="flex:1;border:0;background:none;min-height:46px;font-size:17px;outline:none"><span class="meta">miles</span></label></section>
+  <div class="actions"><button class="btn primary" data-a="cSave">Save</button><button class="btn" data-a="cKeep">Keep going</button><button class="btn danger" data-a="cDiscardAsk">Discard</button></div>`)}
+function cSessionSheet(x){openSheet(`<h3>${esc(x.type)}</h3><p class="meta">${dateLong(x.start)}, ${timeShort(x.start)}</p>
+  <div class="stats">${statCell("Time",fmtHMS(x.dur))}${statCell("Effort",(CEFF[x.eff]||CEFF.moderate).label)}${statCell("Distance",x.dist?`${x.dist} mi`:"–")}${statCell("Calories",x.kcal?fmtNum(x.kcal):"–")}</div>
+  <div class="actions"><button class="btn danger" data-a="mvDelAsk" data-k="cardio" data-id="${x.id}">Delete session</button><button class="btn" data-a="closeSheet">Close</button></div>`)}
+
+// ----- Overlay, timers, screen wake -----
+function renderMove(){
+  const el=$("#mo");
+  if(!S.mob&&!S.crun){el.hidden=true;el.innerHTML="";if(!S.active)document.body.classList.remove("locked");return}
+  el.hidden=false;el.innerHTML=S.mob?vMobPlayer():vCardioRun();document.body.classList.add("locked");moveTick();
+}
+let mwl=null;
+async function mwake(on){if(!on){try{mwl&&mwl.release()}catch(e){}mwl=null;return}
+  if(mwl||!S.mob||document.visibilityState!=="visible"||!navigator.wakeLock)return;try{mwl=await navigator.wakeLock.request("screen");mwl.addEventListener("release",()=>{mwl=null})}catch(e){}}
+function chime(){try{if(!audio)return;const t=audio.currentTime,g=audio.createGain(),o=audio.createOscillator();o.frequency.value=660;g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(.3,t+.02);g.gain.exponentialRampToValueAtTime(.0001,t+.25);o.connect(g).connect(audio.destination);o.start(t);o.stop(t+.3)}catch(e){}}
+function moveTick(){
+  const now=Date.now();
+  if(S.crun){const el=$("#cclock");if(el)el.textContent=fmtHMS(cElapsed(S.crun,now));const st=$("#cstat");if(st&&!S.crun.pausedAt){const k=cKcal(S.crun.type,"moderate",cElapsed(S.crun,now));st.textContent=k!=null?`About ${k} cal so far`:"Timer running"}}
+  const m=S.mob;if(!m)return;const mel=$("#mel");if(mel)mel.textContent=mmss(Math.floor(mobElapsed(m,now)/1000));
+  if(m.paused||m.phase==="reps"||!m.endAt)return;
+  const d=mobBy[m.steps[m.i].n],rem=m.endAt-now,clk=$("#mclock"),ph=$("#mphase");
+  if(rem<=0){if(m.phase==="ready"){m.phase="hold";m.endAt=now+d.amt*1000;chime();save()}else{m.done[m.i]=true;beep();mobAdvance();return}}
+  const r=Math.ceil((m.endAt-now)/1000);
+  if(clk)clk.textContent=m.phase==="ready"?String(r):mmss(r);
+  if(ph)ph.textContent=m.phase==="ready"?"Get into position":"Hold";
+}
+setInterval(moveTick,250);
+document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"){moveTick();mwake(true)}});
+
+let mvDel=null;
+Object.assign(A,{
+  mode:d=>{S.ui.mode=d.v;S.ui.routineId=null;S.ui.sessionId=null;save();render();$("#scroll").scrollTop=0},
+  mtab:d=>{if(mode()==="mobility")S.ui.mtab=d.v;else S.ui.ctab=d.v;save();render();$("#scroll").scrollTop=0},
+  mArea:d=>{let a=S.ui.mAreas;if(d.v==="full")a=["full"];else{a=a.filter(x=>x!=="full");a=a.includes(d.v)?a.filter(x=>x!==d.v):[...a,d.v];if(!a.length)a=["full"]}
+    S.ui.mAreas=a;mobPlan(false);save();render()},
+  mMin:d=>{S.ui.mMin=+d.v;mobPlan(false);save();render()},
+  mShuffle:()=>{mobPlan(true);save();render()},
+  mDel:d=>{S.ui.mPlan.splice(+d.i,1);save();render()},
+  mHow:d=>{const x=mobBy[d.v];if(!x)return;openSheet(`<h3>${esc(x.name)}</h3><p class="meta">${AREA_L[x.area]} · ${mobAmt(x)}</p><ol class="msteps">${x.steps.map(s=>`<li>${esc(s)}</li>`).join("")}</ol><div class="actions"><button class="btn" data-a="closeSheet">Close</button></div>`)},
+  mAdd:()=>{const have=new Set(S.ui.mPlan);openSheet(`<h3>Add a move</h3>${MAREAS.map(([a,l])=>`<section><h2>${l}</h2><div class="rows">${MOB.filter(x=>x.area===a).map(x=>`<button class="row" data-a="mPick" data-v="${esc(x.name)}" ${have.has(x.name)?"disabled":""}><span class="grow"><span class="name">${esc(x.name)}</span><br><span class="meta">${have.has(x.name)?"Already added":mobAmt(x)}</span></span></button>`).join("")}</div></section>`).join("")}<div class="actions"><button class="btn" data-a="closeSheet">Close</button></div>`)},
+  mPick:d=>{S.ui.mPlan.push(d.v);closeSheet();save();render()},
+  mStart:()=>{const plan=S.ui.mPlan.filter(n=>mobBy[n]);if(!plan.length)return;unlockAudio();
+    const steps=plan.flatMap(n=>mobBy[n].side?[{n,s:"L"},{n,s:"R"}]:[{n,s:null}]);
+    S.mob={start:Date.now(),pms:0,pausedAt:null,steps,done:steps.map(()=>false),i:0};mwake(true);mobGo(0)},
+  mDone:()=>{S.mob.done[S.mob.i]=true;mobAdvance()},
+  mNext:()=>mobAdvance(),
+  mPrev:()=>{if(S.mob.i>0)mobGo(S.mob.i-1)},
+  mPause:()=>{const m=S.mob,now=Date.now();if(m.paused){m.endAt=now+m.left;m.pms+=now-m.pausedAt;m.pausedAt=null;m.paused=false}else{m.left=m.endAt-now;m.pausedAt=now;m.paused=true}save();renderMove()},
+  mEndAsk:()=>{const n=S.mob.done.filter(Boolean).length;openSheet(`<h3>End mobility?</h3><p class="meta">${n} of ${S.mob.steps.length} finished.</p><div class="actions"><button class="btn primary" data-a="mFinish">Save and end</button><button class="btn danger" data-a="mDiscard">Discard</button><button class="btn" data-a="closeSheet">Keep going</button></div>`)},
+  mFinish:()=>mobFinish(true),
+  mDiscard:()=>mobFinish(false),
+  mOpen:d=>{const x=S.mobility.find(y=>y.id===d.id);if(x)mobSessionSheet(x)},
+  cType:d=>{S.ui.cType=d.v;save();render()},
+  cStart:()=>{unlockAudio();S.crun={type:S.ui.cType,start:Date.now(),pms:0,pausedAt:null,stopAt:null,eff:"moderate",dist:null};save();renderMove()},
+  cPause:()=>{const c=S.crun,now=Date.now();if(c.pausedAt){c.pms+=now-c.pausedAt;c.pausedAt=null}else c.pausedAt=now;save();renderMove()},
+  cFinishAsk:()=>{S.crun.stopAt=Date.now();save();cFinishSheet()},
+  cEff:d=>{const i=$("#c-dist");if(i)S.crun.dist=i.value===""?null:i.value;S.crun.eff=d.v;cFinishSheet()},
+  cKeep:()=>{const c=S.crun;c.stopAt=null;closeSheet();save();renderMove()},
+  cSave:()=>{const c=S.crun,ms=cElapsed(c),i=$("#c-dist"),dist=i?parseFloat(i.value):NaN;
+    const x={id:uid(),type:c.type,start:c.start,end:c.stopAt||Date.now(),dur:ms,eff:c.eff||"moderate",dist:dist>0?Math.round(dist*100)/100:null,kcal:cKcal(c.type,c.eff,ms)};
+    S.cardio.push(x);S.crun=null;persistNow();closeSheet();S.ui.ctab="history";render();toast(`${x.type} saved: ${minsOf(ms)} min`)},
+  cDiscardAsk:()=>confirmSheet("Discard this session?","It won't be saved.","Discard","cDiscard"),
+  cDiscard:()=>{S.crun=null;persistNow();closeSheet();render()},
+  cOpen:d=>{const x=S.cardio.find(y=>y.id===d.id);if(x)cSessionSheet(x)},
+  mvDelAsk:d=>{mvDel={k:d.k,id:d.id};confirmSheet("Delete this session?","This can't be undone.","Delete","mvDel")},
+  mvDel:()=>{if(mvDel){S[mvDel.k]=S[mvDel.k].filter(x=>x.id!==mvDel.id);mvDel=null;persistNow()}closeSheet();render()},
+});
+
 (async()=>{
   const loaded=await Promise.race([loadState(),new Promise(r=>setTimeout(()=>r(null),2000))]);
   S=merge(loaded);
