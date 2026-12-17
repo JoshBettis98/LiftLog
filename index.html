@@ -313,7 +313,7 @@ const FOCUS={"Recommended":[],"Choose muscles":[],"Full Body":["quads","chest","
 const GOALS={"Strength":{c:[5,5],i:[3,8],rest:120},"Muscle":{c:[4,8],i:[3,12],rest:90},"Endurance":{c:[3,15],i:[3,15],rest:60}};
 const PRIORITY=["quads","back","chest","hamstrings","shoulders","glutes","biceps","triceps","core","calves","forearms"];
 const SHORTCUT_NAME="LiftLog Rest";
-const APP_VERSION=22;
+const APP_VERSION=25;
 const byName=Object.fromEntries(LIB.map(e=>[e.name,e]));
 // What a logged weight means for an exercise ("40 lb per arm", "90 lb added").
 const LOAD_TXT={arm:"per arm",leg:"per leg",side:"per side",added:"added",assist:"assistance",bar:"total"};
@@ -516,16 +516,41 @@ function warmupsFor(name,work){const e=byName[name];if(S.settings.warmups===fals
   const r5=x=>Math.max(5,Math.round(x/5)*5);const out=[{w:r5(work*.5),reps:10}];
   if(e&&e.compound&&work>=95)out.push({w:r5(work*.75),reps:5});
   return out.filter((x,i,a)=>x.w<work&&(!i||x.w>a[i-1].w))}
+// ---------- Progression (rep ranges) ----------
+// Each exercise works in a rep range starting at its planned reps: 8 -> 8-10, 12 -> 12-15, 15 -> 15-20.
+// Keep the weight and beat last time by a rep on each set. Once every set reaches the top of the range,
+// the weight goes up one step and the reps start again at the bottom.
+function repRange(low){low=Math.max(1,low|0);return[low,low<=10?low+2:low<=12?low+3:low+5]}
+function incFor(name,w){const e=byName[name]||{},l=e.load||"";
+  if(l==="arm")return w<25?2.5:5;
+  if((l==="bar"||l==="added"||l==="side")&&LOWER.has(e.muscle))return 10;
+  return 5}
+function progression(name,low,n){
+  const last=lastSets(name);if(!last)return null;
+  const[lo,hi]=repRange(low),cnt={};last.forEach(x=>{cnt[x.w]=(cnt[x.w]||0)+1});
+  const W=+Object.keys(cnt).sort((a,b)=>cnt[b]-cnt[a]||b-a)[0],at=last.filter(x=>x.w===W),minR=Math.min(...at.map(x=>x.reps)),best=Math.max(...at.map(x=>x.reps));
+  if(W<=0)return{w:0,reps:[...Array(n)].map((_,i)=>(last[i]&&last[i].w===W?last[i].reps:minR)+1),lo,hi,
+    why:"Beat last time by a rep on each set."};
+  // Last time was far outside this range (a different rep scheme): fall back to a weight from your best set.
+  if(best>hi+2||best<lo-3)return null;
+  const inc=incFor(name,W);
+  if(at.length===last.length&&minR>=hi)return{w:W+inc,reps:Array(n).fill(lo),lo,hi,up:true,
+    why:`You reached ${hi} reps on every set last time, so the weight goes up ${fmtW(inc)} lb.`};
+  if(best<lo-1&&W-inc>0)return{w:W-inc,reps:Array(n).fill(lo),lo,hi,
+    why:`Last time fell short of ${lo} reps, so the weight comes down ${fmtW(inc)} lb.`};
+  return{w:W,lo,hi,reps:[...Array(n)].map((_,i)=>Math.min(hi,Math.max(lo,(last[i]&&last[i].w===W?last[i].reps:minR)+1))),
+    why:`Same weight, one more rep than last time. At ${hi} reps on every set, the weight goes up.`};
+}
 function activeItem(p){
-  const last=lastSets(p.name);let tgt=target(p.name,p.reps),est=false;
+  const last=lastSets(p.name),pg=progression(p.name,p.reps,p.sets);let tgt=pg?pg.w:target(p.name,p.reps),est=false;
   if(!tgt&&!last){const e=estimate(p.name,p.reps);if(e){tgt=e;est=true}}
   const w=[],r=[],done=[];
   for(let i=0;i<p.sets;i++){let wv="";
     if(tgt)wv=fmtW(tgt);else if(last&&last.length){const x=last[i]||last[last.length-1];wv=x.w?fmtW(x.w):""}
-    w.push(wv);r.push(String(p.reps));done.push(null)}
-  const wus=warmupsFor(p.name,parseFloat(w[0])||0);
+    w.push(wv);r.push(String(pg?pg.reps[i]:p.reps));done.push(null)}
+  const tr=r[0];const wus=warmupsFor(p.name,parseFloat(w[0])||0);
   w.unshift(...wus.map(x=>fmtW(x.w)));r.unshift(...wus.map(x=>String(x.reps)));done.unshift(...wus.map(()=>null));
-  return{id:uid(),name:p.name,reps:p.reps,w,r,done,wu:wus.length,target:tgt,est,calib:!last,w0:w[wus.length]||""};
+  return{id:uid(),name:p.name,reps:p.reps,w,r,done,wu:wus.length,target:tgt,est,calib:!last,w0:w[wus.length]||"",why:pg?pg.why:null,up:!!(pg&&pg.up),tr};
 }
 // Recompute warm-ups that haven't been logged yet when the first working weight changes.
 function refreshWarmups(it){const wu=it.wu||0;if(!wu||it.done.slice(0,wu).some(Boolean))return;
@@ -575,7 +600,7 @@ function startRest(sec,viaSet){
 function finishWorkout(keep){
   const a=S.active;
   if(keep){const sets=[];for(const it of a.items){const wu=it.wu||0;it.done.forEach((t,i)=>{if(!t)return;const x={ex:it.name,n:i<wu?i+1:i-wu+1,reps:parseInt(it.r[i],10)||it.reps,w:parseFloat(it.w[i])||0,t};if(i<wu)x.wu=true;sets.push(x)})}
-    if(sets.length)S.sessions.push({id:uid(),title:a.title,start:a.tStart||a.start,end:Date.now(),dur:a.tStart?elapsedMs(a):null,sets})}
+    if(sets.length)S.sessions.push({id:uid(),title:a.title,rid:a.rid||null,start:a.tStart||a.start,end:Date.now(),dur:a.tStart?elapsedMs(a):null,sets})}
   S.active=null;unwake();persistNow();closeSheet();
   let saved=null;
   if(keep&&S.sessions.length){saved=S.sessions[S.sessions.length-1];S.ui.tab="history";S.ui.sessionId=saved.id;generate()}
@@ -699,11 +724,11 @@ function vToday(){
     <div class="optrow"><button class="link" data-a="noSetup">Skip, I'll enter my own weights</button><button class="link" data-a="import">Import workouts from CSV</button></div></div></section>`:"";
   const rec=MUSCLES.map(m=>{const p=r[m];const c=p>=.8?"var(--good)":p>=.5?"var(--warn)":"var(--bad)";
     return`<div><div class="lbl"><span>${cap(m)}</span><span class="num meta">${Math.round(p*100)}%</span></div><div class="bar"><i style="width:${Math.max(4,p*100)}%;background:${c}"></i></div></div>`}).join("");
-  const items=plan.map(p=>{const t0=target(p.name,p.reps),e=!t0&&!lastSets(p.name)?estimate(p.name,p.reps):null,t=t0||e;
-    return swipeWrap("plan",p.id,`<div class="grow"><div class="name">${esc(p.name)}${rating(p.name)>0?`<span class="liked" title="You liked this">${ICON.up}</span>`:""}</div><div class="meta">${p.sets} sets × ${p.reps} reps${t?` at ${e?"about ":""}<span class="num">${fmtW(t)}</span> lb${wlab(p.name)}`:""}</div></div>
+  const items=plan.map(p=>{const pg=progression(p.name,p.reps,p.sets),t0=pg?pg.w:target(p.name,p.reps),e=!t0&&!lastSets(p.name)?estimate(p.name,p.reps):null,t=t0||e;
+    return swipeWrap("plan",p.id,`<div class="grow"><div class="name">${esc(p.name)}${rating(p.name)>0?`<span class="liked" title="You liked this">${ICON.up}</span>`:""}</div><div class="meta">${p.sets} sets × ${repRange(p.reps).join("–")} reps${t?` at ${e?"about ":""}<span class="num">${fmtW(t)}</span> lb${wlab(p.name)}`:""}</div></div>
     <button class="ibtn" data-a="planSwap" data-id="${p.id}" aria-label="Swap ${esc(p.name)}">${ICON.swap}</button>
     <button class="ibtn" data-a="exMenu" data-ctx="plan" data-id="${p.id}" aria-label="More options for ${esc(p.name)}">${ICON.more}</button>`)}).join("");
-  return header("Today",`${dateLong(Date.now())}${latest?`<br>Last workout ${ago(latest.start)}`:""}`)+intro+
+  return header("Today",`${dateLong(Date.now())}${latest?`<br>Last workout ${ago(latest.start)}`:""}`)+intro+rotCard()+
   `<section><h2>Muscle recovery</h2><div class="panel rec">${rec}</div><p class="meta">Based on how many sets each muscle did, how heavy they were compared with your best, and how hard you rated the workout.</p></section>
   <section><h2>Focus</h2><div class="chips">${Object.keys(FOCUS).map(f=>`<button class="chip" data-a="focus" data-v="${f}" aria-pressed="${S.ui.focus===f}">${f}</button>`).join("")}</div>
   ${S.ui.focus==="Choose muscles"?`<div class="panel" style="margin-top:10px"><div class="meta" style="margin-bottom:8px">Pick one or more. Exercises are split across them in this order.</div>
@@ -727,7 +752,10 @@ function profileForm(){const pf=S.settings.profile||{};
 function vRoutines(){
   const r=S.routines.find(x=>x.id===S.ui.routineId);if(r)return vRoutine(r);
   return header("Routines","",`<button class="btn small" data-a="newRoutine">New routine</button>`)+
-  `<section><div class="rows">${S.routines.map(x=>`<button class="row" data-a="openRoutine" data-id="${x.id}"><span class="grow"><span class="name">${esc(x.name)}</span><br><span class="meta">${x.items.length} exercise${x.items.length===1?"":"s"}</span></span><span class="chev">${ICON.chev}</span></button>`).join("")
+  `${PROGRAMS.map(p=>{const have=S.routines.some(r=>r.prog===p.id);return`<section><h2>${p.rotation?"Rotation program":"Program"}</h2><div class="panel"><div class="name">${esc(p.name)}</div><p class="meta">${esc(p.about)}</p>
+    <div class="actions">${!have?`<button class="btn go" data-a="addProg" data-v="${p.id}">Add ${p.days.length} routines</button>`
+      :S.settings.rotProg===p.id?`<button class="btn" disabled>Your current rotation</button>`:`<button class="btn" data-a="useRot" data-v="${p.id}">Use as my rotation</button>`}</div></div></section>`}).join("")}
+  <section><h2>My routines</h2><div class="rows">${S.routines.map(x=>`<button class="row" data-a="openRoutine" data-id="${x.id}"><span class="grow"><span class="name">${esc(x.name)}</span><br><span class="meta">${x.items.length} exercise${x.items.length===1?"":"s"}</span></span><span class="chev">${ICON.chev}</span></button>`).join("")
    ||`<div class="row meta">No routines yet. Build one here, or save one from the Today tab.</div>`}</div></section>
   <section><button class="btn" data-a="quick">Start an empty workout</button></section>`;
 }
@@ -864,9 +892,10 @@ function exCard(it,inSuperset){
   return swipeWrap("wo",it.id,`<div class="card-h">
       <button class="grow card-t" data-a="toggleEx" data-id="${it.id}" aria-expanded="${open}">
        <span class="name">${esc(it.name)}${full?`<span class="donechk" aria-label="All sets logged">${ICON.check}</span>`:""}</span>
-       <span class="meta">${done} of ${total} set${total===1?"":"s"}${it.target?`, ${it.est?"estimate":"target"} <span class="num">${fmtW(it.target)} lb${wlab(it.name)} × ${it.reps}</span>`:""}</span>
+       <span class="meta">${done} of ${total} set${total===1?"":"s"}${it.target?`, ${it.est?"estimate":"target"} <span class="num">${fmtW(it.target)} lb${wlab(it.name)} × ${it.tr||it.reps}</span>`:""}</span>
        ${open&&it.calib?`<span class="meta est">${it.est?"Starting estimate. Change it if it feels off.":`First time: pick a weight you can lift for about ${it.reps} reps.`} Your next sets adjust after you log one.</span>`:""}
        ${open&&last?`<span class="meta">Last time: <span class="num">${last.map(x=>`${fmtW(x.w)}×${x.reps}`).join(", ")}</span></span>`:""}
+       ${open&&!it.calib?`<span class="meta${it.up?" est":""}">${it.why?esc(it.why)+" ":""}Range ${repRange(it.reps).join("–")} reps. End each set with 1–2 reps left.</span>`:""}
       </button>
       <div class="thumbs" role="group" aria-label="Rate ${esc(it.name)}">
        <button class="thumb up" data-a="rate" data-v="1" data-n="${esc(it.name)}" aria-pressed="${rating(it.name)>0}" aria-label="Recommend ${esc(it.name)} more">${ICON.up}</button>
@@ -1066,6 +1095,33 @@ function replaceEx(ctx,id,name){const list=listFor(ctx);const i=list.findIndex(x
 const doneCount=(ctx,it)=>ctx==="wo"?it.done.filter(Boolean).length:0;
 
 // ---------- Actions ----------
+// Ready-made programs: tapping Add copies their days into Routines, where they can be edited like any routine.
+const PROGRAMS=[{id:"rot3",name:"3-Day Rotation",rotation:true,
+  about:"Chest + Biceps + Shoulders, then Back + Triceps + Abs, then Legs + Lower Back, repeated in order with no fixed weekdays. Today always shows the next day. Each muscle gets trained about every third day.",
+  days:[
+   ["A: Chest + Biceps + Shoulders",[["Incline Dumbbell Press",3,8],["Hammer Strength Chest Press",3,8],["Machine Fly",2,12],["Machine Lateral Raise",4,15],["Machine Preacher Curl",3,12],["Incline Dumbbell Curl",2,12]]],
+   ["B: Back + Triceps + Abs",[["Lat Pulldown",4,8],["Chest-Supported Dumbbell Row",3,10],["Single-Arm Cable Row",2,10],["Cable Lateral Raise",3,15],["Cable Pushdown",3,12],["Overhead Cable Extension",2,12],["Cable Crunch",3,12]]],
+   ["C: Legs + Lower Back",[["Leg Press",4,10],["Leg Extension",3,12],["Seated Leg Curl",3,12],["Standing Calf Raise",3,12],["Back Extension",3,12],["Pallof Press",2,10],["Side Plank (seconds)",2,30]]]]},
+ {id:"vtaper",name:"5-Day V-Taper Split",
+  about:"Puts upper back, side delts and abs first in the workout and trains them 2–3 times a week, while still training the whole body. On days 3 and 7, do a 20-minute Mobility session and a walk in Cardio.",
+  days:[
+   ["Day 1: Upper Width",[["Incline Dumbbell Press",3,8],["Lat Pulldown",4,10],["Dumbbell Lateral Raise",4,15],["Cable Fly",3,12],["Cable Pushdown",3,12],["Cable Crunch",3,12]]],
+   ["Day 2: Quads & Glutes",[["Belt Squat",4,10],["Seated Leg Curl",3,12],["Walking Lunge",3,10],["Leg Extension",3,12],["Standing Calf Raise",4,12]]],
+   ["Day 4: Push",[["Seated Dumbbell Press",3,8],["Machine Chest Press",3,10],["Cable Lateral Raise",4,15],["Reverse Pec Deck",3,15],["Overhead Cable Extension",3,12],["Cable Crunch",3,12]]],
+   ["Day 5: Pull",[["Chest-Supported Dumbbell Row",4,10],["Close-Grip Lat Pulldown",3,10],["Seated Cable Row",3,10],["Cable Face Pull",3,15],["Dumbbell Curl",3,10]]],
+   ["Day 6: Legs & Abs",[["Leg Press",3,10],["Lying Leg Curl",3,12],["Dumbbell Lateral Raise",3,20],["Hanging Leg Raise",3,12],["Cable Crunch",3,12]]]]}];
+// Rotation: the routines from your active program, done in order. The next day follows the most recent
+// workout started from one of them, so a generated or one-off workout in between doesn't change it.
+const rotList=()=>S.settings.rotProg?S.routines.filter(r=>r.prog===S.settings.rotProg):[];
+function rotNext(){const list=rotList();if(!list.length)return null;
+  let last=null;for(const s of finished()){const i=list.findIndex(r=>r.id===s.rid||(!s.rid&&r.name===s.title));if(i>=0&&(!last||s.start>last.s.start))last={s,i}}
+  return{list,next:last?(last.i+1)%list.length:0,last}}
+function rotCard(){const rn=rotNext();if(!rn)return"";const r=rn.list[rn.next],p=PROGRAMS.find(x=>x.id===S.settings.rotProg);
+  return`<section><h2><span>Up next in your rotation</span><button class="link" data-a="rotPick">Change day</button></h2><div class="panel">
+   <div class="name" style="font:800 20px/1.2 var(--font-num)">${esc(r.name)}</div>
+   <p class="meta">${r.items.map(x=>esc(x.name)).join(" · ")}</p>
+   <p class="meta">${rn.last?`Last rotation day: ${esc(rn.list[rn.last.i].name)}, ${ago(rn.last.s.start)}.`:`Day ${rn.next+1} of ${rn.list.length}${p?` in ${esc(p.name)}`:""}.`}</p>
+   <div class="actions"><button class="btn primary" data-a="rotStart" data-id="${r.id}">Start ${esc(r.name.split(":")[0])}</button></div></div></section>`}
 const routine=()=>S.routines.find(x=>x.id===S.ui.routineId);
 const A={
   tab:d=>{S.ui.tab=d.v;S.ui.routineId=null;S.ui.sessionId=null;save();render();$("#scroll").scrollTop=0},
@@ -1114,8 +1170,15 @@ const A={
   saveRoutine:()=>{const name=$("#new-rname").value.trim()||"My Routine";S.routines.push({id:uid(),name,items:S.ui.plan.map(p=>({name:p.name,sets:p.sets,reps:p.reps}))});closeSheet();save();toast(`Saved “${name}” to Routines`)},
   newRoutine:()=>openSheet(`<h3>New routine</h3><input class="field" id="new-rname" placeholder="Routine name" aria-label="Routine name"><div class="actions"><button class="btn primary" data-a="createRoutine">Create routine</button><button class="btn" data-a="closeSheet">Cancel</button></div>`),
   createRoutine:()=>{const r={id:uid(),name:$("#new-rname").value.trim()||"New Routine",items:[]};S.routines.push(r);S.ui.routineId=r.id;closeSheet();save();render()},
+  addProg:d=>{const p=PROGRAMS.find(x=>x.id===d.v);if(!p)return;p.days.forEach(([name,items])=>S.routines.push({id:uid(),name,prog:p.id,items:items.map(([n,sets,reps])=>({id:uid(),name:n,sets,reps}))}));S.settings.rotProg=p.id;save();render();toast(`Added ${p.days.length} routines. Today now shows your next day.`)},
   openRoutine:d=>{S.ui.routineId=d.id;save();render();$("#scroll").scrollTop=0},
-  startRoutine:()=>{const r=routine();startWorkout(r.name,r.items.map(x=>({name:x.name,sets:x.sets,reps:x.reps})),S.settings.rest)},
+  startRoutine:()=>{const r=routine();startWorkout(r.name,r.items.map(x=>({name:x.name,sets:x.sets,reps:x.reps})),S.settings.rest);S.active.rid=r.id;save()},
+  rotStart:d=>{const r=S.routines.find(x=>x.id===d.id);if(!r)return;startWorkout(r.name,r.items.map(x=>({name:x.name,sets:x.sets,reps:x.reps})),S.settings.rest);S.active.rid=r.id;save()},
+  rotPick:()=>{const rn=rotNext();if(!rn)return;openSheet(`<h3>Choose a day</h3><div class="rows">${rn.list.map((r,i)=>`<button class="row" data-a="rotStart" data-id="${r.id}"><span class="grow"><span class="name">${esc(r.name)}</span><br><span class="meta">${i===rn.next?"Up next":`${r.items.length} exercises`}</span></span><span class="chev">${ICON.chev}</span></button>`).join("")}</div>
+    <p class="meta" style="margin-top:10px">The rotation continues from whichever day you do.</p>
+    <div class="actions"><button class="btn" data-a="rotOff">Stop using the rotation</button><button class="btn" data-a="closeSheet">Close</button></div>`)},
+  rotOff:()=>{S.settings.rotProg=null;closeSheet();save();render();toast("Rotation turned off. Your routines are still in Routines.")},
+  useRot:d=>{S.settings.rotProg=d.v;save();render();toast("Today now shows your next rotation day")},
   quick:()=>startWorkout("Workout",[],S.settings.rest),
   rMove:d=>{const r=routine(),i=+d.i,j=i+(+d.d);[r.items[i],r.items[j]]=[r.items[j],r.items[i]];save();render()},
   rAdj:d=>{const x=routine().items[+d.i];x[d.k]=Math.min(d.k==="sets"?10:60,Math.max(1,x[d.k]+(+d.d)));save();render()},
@@ -1147,6 +1210,11 @@ const A={
             const nw=fmtW(workW(m,parseInt(it.r[j],10)||it.reps));if(nw!==val){it.w[j]=nw;changed++}});
           it.calib=false;it.est=false;it.target=workW(m,it.reps);
           if(changed)toast(`Set the rest of your ${it.name} sets to ${fmtW(it.target)} lb based on that set`)}}
+      // A set 2+ reps past the top of the range was too light: raise the sets still to come at that weight.
+      else if(!it.calib){const w=parseFloat(it.w[i])||0,rr=parseInt(it.r[i],10)||0,hi=repRange(it.reps)[1];
+        if(w>0&&rr>=hi+2){const inc=incFor(it.name,w),nw=fmtW(w+inc);let ch=0;
+          it.w.forEach((val,j)=>{if(j<=i||j<wu||it.done[j]||parseFloat(val)!==w)return;it.w[j]=nw;ch++});
+          if(ch)toast(`${rr} reps is past the ${hi}-rep target, so your next ${it.name} sets go up to ${nw} lb`)}}
       const u=unitOf(it);
       // Superset: go straight to the next exercise that still has this round's set; rest once the round is done.
       const round=i-wu,idx=m=>(m.wu||0)+round;

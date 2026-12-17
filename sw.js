@@ -1,5 +1,5 @@
 // Offline support for LiftLog. Bump VERSION when you change any file.
-const VERSION = "liftlog-v22";
+const VERSION = "liftlog-v25";
 const FILES = ["./", "./index.html", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png", "./apple-touch-icon.png"];
 // Fetch fresh copies (skip the browser's HTTP cache) when installing a new version.
 self.addEventListener("install", e => {
